@@ -1,4 +1,12 @@
-require('dotenv').config();
+const path = require('path');
+
+require('dotenv').config({
+  path: path.resolve(__dirname, '.env'),
+});
+
+require('dotenv').config({
+  path: path.resolve(__dirname, '../.env.local'),
+});
 const express = require('express');
 const cors = require('cors');
 const { Pool } = require('pg');
@@ -45,13 +53,22 @@ app.use(passport.initialize());
 app.use(passport.session());
 
 // Database Connection
-const pool = new Pool({
-  user: process.env.DB_USER,
-  host: process.env.DB_HOST,
-  database: process.env.DB_NAME,
-  password: process.env.DB_PASSWORD,
-  port: Number(process.env.DB_PORT) || 5432,
-});
+const pool = new Pool(
+  process.env.DATABASE_URL
+    ? {
+        connectionString: process.env.DATABASE_URL,
+        ssl: {
+          rejectUnauthorized: false,
+        },
+      }
+    : {
+        user: process.env.DB_USER,
+        host: process.env.DB_HOST,
+        database: process.env.DB_NAME,
+        password: process.env.DB_PASSWORD,
+        port: Number(process.env.DB_PORT) || 5432,
+      }
+);
 
 const USER_FIELDS =
   'user_id, full_name, email, role, headline, location, target_role, work_setup, skills, bio';

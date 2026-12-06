@@ -1,4 +1,6 @@
+
 require('dotenv').config();
+
 const express = require('express');
 const cors = require('cors');
 const { Pool } = require('pg');
@@ -11,57 +13,108 @@ const session = require('express-session');
 const app = express();
 
 const PORT = process.env.PORT || 8000;
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
+const FRONTEND_URL = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+const BACKEND_URL = (process.env.BACKEND_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const isProduction = process.env.NODE_ENV === 'production';
 
-// Middlewares (explicit origins + credentials required for cookies/sessions)
+app.set('trust proxy', 1);
+
+// ==========================================
+// MIDDLEWARES
+// ==========================================
+
+const allowedOrigins = [
+  FRONTEND_URL,
+  'http://localhost:5173',
+  'http://localhost:3000'
+];
+
 app.use(cors({
-  origin: ['http://localhost:5173', 'http://localhost:3000'],
+  origin: function (origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Not allowed by CORS'));
+  },
   credentials: true
 }));
+
 app.use(express.json());
 
-// Express Session Middleware
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'fallback_secret_key',
+  secret: process.env.SESSION_SECRET || 'change_this_secret',
   resave: false,
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production'
+    secure: isProduction,
+    sameSite: isProduction ? 'none' : 'lax',
+    maxAge: 24 * 60 * 60 * 1000
   }
 }));
 
-// Initialize Passport Middleware
 app.use(passport.initialize());
 app.use(passport.session());
 
-// PostgreSQL Connection Pool Configuration
-const pool = new Pool({
-  user: process.env.DB_USER,
-  host: process.env.DB_HOST,
-  database: process.env.DB_NAME,
-  password: process.env.DB_PASSWORD,
-  port: Number(process.env.DB_PORT) || 5432,
+// ==========================================
+// DATABASE CONNECTION
+// ==========================================
+
+const pool = new Pool(
+  process.env.DATABASE_URL
+    ? {
+        connectionString: process.env.DATABASE_URL,
+        ssl: {
+          rejectUnauthorized: false
+        }
+      }
+    : {
+        user: process.env.DB_USER,
+        host: process.env.DB_HOST,
+        database: process.env.DB_NAME,
+        password: process.env.DB_PASSWORD,
+        port: Number(process.env.DB_PORT) || 5432
+      }
+);
+
+pool.on('connect', () => {
+  console.log('Connected to PostgreSQL database.');
 });
 
-pool.connect((err, client, release) => {
-  if (err) {
-    console.error('Database connection error:', err.stack);
-  } else {
-    console.log('Connected to PostgreSQL Database (pgAdmin)');
-    release();
-  }
+pool.on('error', (err) => {
+  console.error('Unexpected database error:', err);
 });
 
-// Passport Serialization
-passport.serializeUser((user, done) => done(null, user.user_id));
+pool.query('SELECT NOW()')
+  .then(() => console.log('Database connection successful.'))
+  .catch(err => console.error('Database connection error:', err));
+
+// ==========================================
+// HEALTH CHECK
+// ==========================================
+
+app.get('/', (req, res) => {
+  res.status(200).json({
+    message: 'HeyJob API is running!',
+    status: 'online'
+  });
+});
+
+// ==========================================
+// PASSPORT SERIALIZATION
+// ==========================================
+
+passport.serializeUser((user, done) => {
+  done(null, user.user_id);
+});
+
 passport.deserializeUser(async (id, done) => {
   try {
     const result = await pool.query(
       'SELECT user_id, full_name, email, role FROM users WHERE user_id = $1',
       [id]
     );
+
     done(null, result.rows[0] || false);
   } catch (err) {
     done(err, null);
@@ -69,71 +122,92 @@ passport.deserializeUser(async (id, done) => {
 });
 
 // ==========================================
-// PASSPORT OAUTH STRATEGIES
+// GOOGLE OAUTH
 // ==========================================
 
 if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
   passport.use(new GoogleStrategy({
-      clientID: process.env.GOOGLE_CLIENT_ID,
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      callbackURL: `http://localhost:${PORT}/api/auth/google/callback`
-    },
-    async (accessToken, refreshToken, profile, done) => {
-      try {
-        const rawEmail = profile.emails && profile.emails[0] && profile.emails[0].value;
-        const email = rawEmail ? rawEmail.trim().toLowerCase() : null;
-        const full_name = profile.displayName || 'Google User';
+    clientID: process.env.GOOGLE_CLIENT_ID,
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    callbackURL: `${BACKEND_URL}/api/auth/google/callback`
+  },
+  async (accessToken, refreshToken, profile, done) => {
+    try {
+      const rawEmail = profile.emails?.[0]?.value;
+      const email = rawEmail ? rawEmail.trim().toLowerCase() : null;
+      const full_name = profile.displayName || 'Google User';
 
-        if (!email) return done(new Error('No email found from Google profile'), null);
-
-        const userCheck = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1', [email]);
-        if (userCheck.rows.length > 0) {
-          return done(null, userCheck.rows[0]);
-        }
-
-        const newUser = await pool.query(
-          `INSERT INTO users (full_name, email, password_hash, role)
-           VALUES ($1, $2, $3, $4) RETURNING *`,
-          [full_name, email, '', 'applicant']
-        );
-        return done(null, newUser.rows[0]);
-      } catch (err) {
-        return done(err, null);
+      if (!email) {
+        return done(new Error('No email found from Google profile'), null);
       }
+
+      const userCheck = await pool.query(
+        'SELECT * FROM users WHERE LOWER(email) = $1',
+        [email]
+      );
+
+      if (userCheck.rows.length > 0) {
+        return done(null, userCheck.rows[0]);
+      }
+
+      const newUser = await pool.query(
+        `INSERT INTO users (full_name, email, password_hash, role)
+         VALUES ($1, $2, $3, $4) RETURNING *`,
+        [full_name, email, '', 'applicant']
+      );
+
+      return done(null, newUser.rows[0]);
+    } catch (err) {
+      return done(err, null);
     }
-  ));
+  }));
 }
+
+// ==========================================
+// FACEBOOK OAUTH
+// ==========================================
 
 if (process.env.FACEBOOK_APP_ID && process.env.FACEBOOK_APP_SECRET) {
   passport.use(new FacebookStrategy({
-      clientID: process.env.FACEBOOK_APP_ID,
-      clientSecret: process.env.FACEBOOK_APP_SECRET,
-      callbackURL: `http://localhost:${PORT}/api/auth/facebook/callback`,
-      profileFields: ['id', 'displayName', 'emails']
-    },
-    async (accessToken, refreshToken, profile, done) => {
-      try {
-        const rawEmail = profile.emails && profile.emails[0] && profile.emails[0].value;
-        const email = rawEmail ? rawEmail.trim().toLowerCase() : `${profile.id}@facebook.com`;
-        const full_name = profile.displayName || 'Facebook User';
+    clientID: process.env.FACEBOOK_APP_ID,
+    clientSecret: process.env.FACEBOOK_APP_SECRET,
+    callbackURL: `${BACKEND_URL}/api/auth/facebook/callback`,
+    profileFields: ['id', 'displayName', 'emails']
+  },
+  async (accessToken, refreshToken, profile, done) => {
+    try {
+      const rawEmail = profile.emails?.[0]?.value;
+      const email = rawEmail
+        ? rawEmail.trim().toLowerCase()
+        : `${profile.id}@facebook.com`;
 
-        const userCheck = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1', [email]);
-        if (userCheck.rows.length > 0) {
-          return done(null, userCheck.rows[0]);
-        }
+      const full_name = profile.displayName || 'Facebook User';
 
-        const newUser = await pool.query(
-          `INSERT INTO users (full_name, email, password_hash, role)
-           VALUES ($1, $2, $3, $4) RETURNING *`,
-          [full_name, email, '', 'applicant']
-        );
-        return done(null, newUser.rows[0]);
-      } catch (err) {
-        return done(err, null);
+      const userCheck = await pool.query(
+        'SELECT * FROM users WHERE LOWER(email) = $1',
+        [email]
+      );
+
+      if (userCheck.rows.length > 0) {
+        return done(null, userCheck.rows[0]);
       }
+
+      const newUser = await pool.query(
+        `INSERT INTO users (full_name, email, password_hash, role)
+         VALUES ($1, $2, $3, $4) RETURNING *`,
+        [full_name, email, '', 'applicant']
+      );
+
+      return done(null, newUser.rows[0]);
+    } catch (err) {
+      return done(err, null);
     }
-  ));
+  }));
 }
+
+// ==========================================
+// AUTH REDIRECT
+// ==========================================
 
 function redirectWithUser(res, req) {
   if (req.user) {
@@ -144,8 +218,10 @@ function redirectWithUser(res, req) {
       email: req.user.email,
       role: req.user.role
     }));
+
     return res.redirect(`${FRONTEND_URL}?auth=success&user=${payload}`);
   }
+
   return res.redirect(FRONTEND_URL);
 }
 
@@ -157,49 +233,82 @@ app.get('/api/auth/me', (req, res) => {
   if (req.isAuthenticated && req.isAuthenticated() && req.user) {
     return res.status(200).json({ user: req.user });
   }
-  return res.status(401).json({ message: 'Not authenticated' });
+
+  return res.status(401).json({
+    message: 'Not authenticated'
+  });
 });
 
 app.get('/api/auth/google', (req, res, next) => {
   if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    return res.status(500).json({ message: 'Google OAuth is not configured in .env' });
+    return res.status(500).json({
+      message: 'Google OAuth is not configured.'
+    });
   }
-  passport.authenticate('google', { scope: ['profile', 'email'] })(req, res, next);
+
+  passport.authenticate('google', {
+    scope: ['profile', 'email']
+  })(req, res, next);
 });
 
-app.get('/api/auth/google/callback',
-  passport.authenticate('google', { failureRedirect: `${FRONTEND_URL}?auth=failed` }),
+app.get(
+  '/api/auth/google/callback',
+  passport.authenticate('google', {
+    failureRedirect: `${FRONTEND_URL}?auth=failed`
+  }),
   (req, res) => redirectWithUser(res, req)
 );
 
 app.get('/api/auth/facebook', (req, res, next) => {
   if (!process.env.FACEBOOK_APP_ID || !process.env.FACEBOOK_APP_SECRET) {
-    return res.status(500).json({ message: 'Facebook OAuth is not configured in .env' });
+    return res.status(500).json({
+      message: 'Facebook OAuth is not configured.'
+    });
   }
-  passport.authenticate('facebook', { scope: ['email'] })(req, res, next);
+
+  passport.authenticate('facebook', {
+    scope: ['email']
+  })(req, res, next);
 });
 
-app.get('/api/auth/facebook/callback',
-  passport.authenticate('facebook', { failureRedirect: `${FRONTEND_URL}?auth=failed` }),
+app.get(
+  '/api/auth/facebook/callback',
+  passport.authenticate('facebook', {
+    failureRedirect: `${FRONTEND_URL}?auth=failed`
+  }),
   (req, res) => redirectWithUser(res, req)
 );
 
-// Register Endpoint
+// ==========================================
+// REGISTER
+// ==========================================
+
 app.post('/api/register', async (req, res) => {
   const nameInput = req.body.full_name || req.body.fullName || req.body.name;
   const { email, role } = req.body;
-  const password = typeof req.body.password === 'string' ? req.body.password.trim() : req.body.password;
+
+  const password = typeof req.body.password === 'string'
+    ? req.body.password.trim()
+    : req.body.password;
 
   if (!nameInput || !email || !password) {
-    return res.status(400).json({ message: 'Please fill in all required fields.' });
+    return res.status(400).json({
+      message: 'Please fill in all required fields.'
+    });
   }
 
   const normalizedEmail = email.trim().toLowerCase();
 
   try {
-    const userCheck = await pool.query('SELECT user_id FROM users WHERE LOWER(email) = $1', [normalizedEmail]);
+    const userCheck = await pool.query(
+      'SELECT user_id FROM users WHERE LOWER(email) = $1',
+      [normalizedEmail]
+    );
+
     if (userCheck.rows.length > 0) {
-      return res.status(400).json({ message: 'An account with this email already exists.' });
+      return res.status(400).json({
+        message: 'An account with this email already exists.'
+      });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -207,42 +316,65 @@ app.post('/api/register', async (req, res) => {
 
     const newUser = await pool.query(
       `INSERT INTO users (full_name, email, password_hash, role)
-       VALUES ($1, $2, $3, $4) RETURNING user_id, full_name, email, role`,
-      [String(nameInput).trim(), normalizedEmail, hashedPassword, userRole]
+       VALUES ($1, $2, $3, $4)
+       RETURNING user_id, full_name, email, role`,
+      [
+        String(nameInput).trim(),
+        normalizedEmail,
+        hashedPassword,
+        userRole
+      ]
     );
 
     res.status(201).json({
       message: 'Registration successful!',
       user: newUser.rows[0]
     });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Server error during registration.' });
+    console.error('Registration error:', err);
+
+    res.status(500).json({
+      message: 'Server error during registration.'
+    });
   }
 });
 
-// Login Endpoint
+// ==========================================
+// LOGIN
+// ==========================================
+
 app.post('/api/login', async (req, res) => {
   const { email } = req.body;
-  const password = typeof req.body.password === 'string' ? req.body.password.trim() : req.body.password;
+
+  const password = typeof req.body.password === 'string'
+    ? req.body.password.trim()
+    : req.body.password;
 
   if (!email || !password) {
-    return res.status(400).json({ message: 'Email and password are required.' });
+    return res.status(400).json({
+      message: 'Email and password are required.'
+    });
   }
 
   const normalizedEmail = email.trim().toLowerCase();
 
   try {
     const result = await pool.query(
-      'SELECT user_id, full_name, email, password_hash, role FROM users WHERE LOWER(email) = $1',
+      `SELECT user_id, full_name, email, password_hash, role
+       FROM users
+       WHERE LOWER(email) = $1`,
       [normalizedEmail]
     );
 
     if (result.rows.length === 0) {
-      return res.status(401).json({ message: 'Invalid email or password.' });
+      return res.status(401).json({
+        message: 'Invalid email or password.'
+      });
     }
 
     const user = result.rows[0];
+
     if (!user.password_hash) {
       return res.status(401).json({
         message: 'This account uses social login. Please sign in with Google or Facebook.'
@@ -250,14 +382,20 @@ app.post('/api/login', async (req, res) => {
     }
 
     const isMatch = await bcrypt.compare(password, user.password_hash);
+
     if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid email or password.' });
+      return res.status(401).json({
+        message: 'Invalid email or password.'
+      });
     }
 
     req.login(user, (loginErr) => {
       if (loginErr) {
-        console.error(loginErr);
-        return res.status(500).json({ message: 'Session initialization error.' });
+        console.error('Session error:', loginErr);
+
+        return res.status(500).json({
+          message: 'Session initialization error.'
+        });
       }
 
       return res.status(200).json({
@@ -271,28 +409,46 @@ app.post('/api/login', async (req, res) => {
         }
       });
     });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Server error during login.' });
+    console.error('Login error:', err);
+
+    res.status(500).json({
+      message: 'Server error during login.'
+    });
   }
 });
 
-// Logout Endpoint
+// ==========================================
+// LOGOUT
+// ==========================================
+
 app.post('/api/logout', (req, res) => {
   req.logout((err) => {
-    if (err) return res.status(500).json({ message: 'Error logging out' });
+    if (err) {
+      return res.status(500).json({
+        message: 'Error logging out'
+      });
+    }
+
     if (req.session) {
       req.session.destroy(() => {
-        res.status(200).json({ message: 'Logged out successfully' });
+        res.clearCookie('connect.sid');
+
+        res.status(200).json({
+          message: 'Logged out successfully'
+        });
       });
     } else {
-      res.status(200).json({ message: 'Logged out successfully' });
+      res.status(200).json({
+        message: 'Logged out successfully'
+      });
     }
   });
 });
 
 // ==========================================
-// PROFILE OPTIONS ENDPOINT (FOR DROPDOWNS)
+// PROFILE OPTIONS
 // ==========================================
 
 app.get('/api/profile-options', async (req, res) => {
@@ -315,59 +471,102 @@ app.get('/api/profile-options', async (req, res) => {
         locations.push(row.label);
       } else if (row.category === 'role') {
         const groupName = row.group_label || 'Other Roles';
-        if (!roleMap.has(groupName)) roleMap.set(groupName, []);
+
+        if (!roleMap.has(groupName)) {
+          roleMap.set(groupName, []);
+        }
+
         roleMap.get(groupName).push(row.label);
       }
     }
 
-    const roleGroups = Array.from(roleMap.entries()).map(([label, options]) => ({
-      label,
-      options,
-    }));
+    const roleGroups = Array.from(roleMap.entries()).map(
+      ([label, options]) => ({
+        label,
+        options
+      })
+    );
 
-    res.status(200).json({ degrees, locations, roleGroups });
+    res.status(200).json({
+      degrees,
+      locations,
+      roleGroups
+    });
+
   } catch (err) {
     console.error('Error fetching profile options:', err);
-    res.status(500).json({ message: 'Failed to load profile options' });
+
+    res.status(500).json({
+      message: 'Failed to load profile options'
+    });
   }
 });
 
 // ==========================================
-// JOBS ENDPOINTS
+// JOBS
 // ==========================================
 
 app.get('/api/jobs', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM jobs ORDER BY created_at DESC');
+    const result = await pool.query(
+      'SELECT * FROM jobs ORDER BY created_at DESC'
+    );
+
     res.status(200).json(result.rows);
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Error fetching jobs' });
+    console.error('Error fetching jobs:', err);
+
+    res.status(500).json({
+      message: 'Error fetching jobs'
+    });
   }
 });
 
 app.post('/api/jobs', async (req, res) => {
-  const { employer_id, title, company_name, location, job_type, salary_range, description } = req.body;
+  const {
+    employer_id,
+    title,
+    company_name,
+    location,
+    job_type,
+    salary_range,
+    description
+  } = req.body;
 
   try {
     const result = await pool.query(
-      `INSERT INTO jobs (employer_id, title, company_name, location, job_type, salary_range, description)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-      [employer_id, title, company_name, location, job_type, salary_range, description]
+      `INSERT INTO jobs
+       (employer_id, title, company_name, location, job_type, salary_range, description)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [
+        employer_id,
+        title,
+        company_name,
+        location,
+        job_type,
+        salary_range,
+        description
+      ]
     );
 
     res.status(201).json({
       message: 'Job posted successfully!',
       job: result.rows[0]
     });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Error posting job' });
+    console.error('Error posting job:', err);
+
+    res.status(500).json({
+      message: 'Error posting job'
+    });
   }
 });
 
 // ==========================================
-// APPLICATIONS ENDPOINTS
+// APPLICATIONS
 // ==========================================
 
 app.post('/api/applications', async (req, res) => {
@@ -376,7 +575,8 @@ app.post('/api/applications', async (req, res) => {
   try {
     const result = await pool.query(
       `INSERT INTO applications (job_id, applicant_id, resume_url)
-       VALUES ($1, $2, $3) RETURNING *`,
+       VALUES ($1, $2, $3)
+       RETURNING *`,
       [job_id, applicant_id, resume_url]
     );
 
@@ -384,12 +584,19 @@ app.post('/api/applications', async (req, res) => {
       message: 'Application submitted successfully!',
       application: result.rows[0]
     });
+
   } catch (err) {
-    console.error(err);
+    console.error('Error submitting application:', err);
+
     if (err.code === '23505') {
-      return res.status(400).json({ message: 'You have already applied to this job.' });
+      return res.status(400).json({
+        message: 'You have already applied to this job.'
+      });
     }
-    res.status(500).json({ message: 'Error submitting application' });
+
+    res.status(500).json({
+      message: 'Error submitting application'
+    });
   }
 });
 
@@ -398,18 +605,35 @@ app.get('/api/applications/user/:userId', async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT a.application_id, a.status, a.applied_at, j.title, j.company_name, j.location
+      `SELECT
+         a.application_id,
+         a.status,
+         a.applied_at,
+         j.title,
+         j.company_name,
+         j.location
        FROM applications a
        JOIN jobs j ON a.job_id = j.job_id
-       WHERE a.applicant_id = $1 ORDER BY a.applied_at DESC`,
+       WHERE a.applicant_id = $1
+       ORDER BY a.applied_at DESC`,
       [userId]
     );
 
     res.status(200).json(result.rows);
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Error fetching applications' });
+    console.error('Error fetching applications:', err);
+
+    res.status(500).json({
+      message: 'Error fetching applications'
+    });
   }
 });
 
-app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+// ==========================================
+// START SERVER
+// ==========================================
+
+app.listen(PORT, () => {
+  console.log(`HeyJob server running on port ${PORT}`);
+});
