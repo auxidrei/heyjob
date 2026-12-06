@@ -1,4 +1,3 @@
-
 const path = require('path');
 
 require('dotenv').config({
@@ -27,7 +26,7 @@ const app = express();
 const PORT = process.env.PORT || 8000;
 
 const FRONTEND_URL = (
-  process.env.FRONTEND_URL || 'http://localhost:5173'
+  process.env.FRONTEND_URL || 'https://heyjob-core.vercel.app'
 ).replace(/\/$/, '');
 
 const BACKEND_URL = (
@@ -40,6 +39,7 @@ const allowedOrigins = Array.from(
   new Set([
     'http://localhost:5173',
     'http://localhost:3000',
+    'https://heyjob-core.vercel.app',
     FRONTEND_URL,
   ])
 );
@@ -57,9 +57,12 @@ app.use(
         return callback(null, true);
       }
 
+      console.error('Blocked CORS origin:', origin);
       return callback(new Error('Not allowed by CORS'));
     },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
 
