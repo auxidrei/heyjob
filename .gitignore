@@ -1,3 +1,6 @@
 .neon
 node_modules/
 .env.local
+
+backend/.env
+server-backup.js
