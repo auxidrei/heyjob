@@ -12,9 +12,20 @@ const session = require('express-session');
 
 const app = express();
 
+// ==========================================
+// SERVER CONFIGURATION
+// ==========================================
+
 const PORT = process.env.PORT || 8000;
-const FRONTEND_URL = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
-const BACKEND_URL = (process.env.BACKEND_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+
+const FRONTEND_URL = (
+  process.env.FRONTEND_URL || 'http://localhost:5173'
+).replace(/\/$/, '');
+
+const BACKEND_URL = (
+  process.env.BACKEND_URL || `http://localhost:${PORT}`
+).replace(/\/$/, '');
+
 const isProduction = process.env.NODE_ENV === 'production';
 
 app.set('trust proxy', 1);
@@ -34,6 +45,7 @@ app.use(cors({
     if (!origin || allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
+
     return callback(new Error('Not allowed by CORS'));
   },
   credentials: true
@@ -177,6 +189,7 @@ if (process.env.FACEBOOK_APP_ID && process.env.FACEBOOK_APP_SECRET) {
   async (accessToken, refreshToken, profile, done) => {
     try {
       const rawEmail = profile.emails?.[0]?.value;
+
       const email = rawEmail
         ? rawEmail.trim().toLowerCase()
         : `${profile.id}@facebook.com`;
@@ -634,6 +647,6 @@ app.get('/api/applications/user/:userId', async (req, res) => {
 // START SERVER
 // ==========================================
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`HeyJob server running on port ${PORT}`);
 });
