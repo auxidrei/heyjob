@@ -3,7 +3,8 @@ import UserDashboard from './Userdashboard';
 import './landingpage.css';
 
 // Changed port from 5000 to 8000 to avoid macOS AirPlay Receiver conflicts
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_BASE_URL = 
+  import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 export default function LandingPage() {
   const [currentUser, setCurrentUser] = useState(null);
