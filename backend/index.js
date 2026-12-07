@@ -1,12 +1,8 @@
+
 const path = require('path');
 
-require('dotenv').config({
-  path: path.resolve(__dirname, '.env'),
-});
-
-require('dotenv').config({
-  path: path.resolve(__dirname, '../.env.local'),
-});
+require('dotenv').config({ path: path.resolve(__dirname, '.env') });
+require('dotenv').config({ path: path.resolve(__dirname, '../.env.local') });
 
 const express = require('express');
 const cors = require('cors');
@@ -35,52 +31,47 @@ const BACKEND_URL = (
 
 const isProduction = process.env.NODE_ENV === 'production';
 
-const allowedOrigins = Array.from(
-  new Set([
-    'http://localhost:5173',
-    'http://localhost:3000',
-    'https://heyjob-core.vercel.app',
-    FRONTEND_URL,
-  ])
-);
+const allowedOrigins = Array.from(new Set([
+  'http://localhost:5173',
+  'http://localhost:3000',
+  'https://heyjob-core.vercel.app',
+  FRONTEND_URL,
+]));
 
 app.set('trust proxy', 1);
 
 // ==========================================
-// MIDDLEWARES
+// MIDDLEWARE
 // ==========================================
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
 
-      console.error('Blocked CORS origin:', origin);
-      return callback(new Error('Not allowed by CORS'));
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  })
-);
+    console.error('Blocked CORS origin:', origin);
+    return callback(new Error('Not allowed by CORS'));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+}));
 
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 
-app.use(
-  session({
-    secret: process.env.SESSION_SECRET || 'fallback_secret_key',
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-      httpOnly: true,
-      sameSite: isProduction ? 'none' : 'lax',
-      secure: isProduction,
-      maxAge: 24 * 60 * 60 * 1000,
-    },
-  })
-);
+app.use(session({
+  name: 'connect.sid',
+  secret: process.env.SESSION_SECRET || 'change_this_to_a_long_random_secret',
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    sameSite: isProduction ? 'none' : 'lax',
+    secure: isProduction,
+    maxAge: 24 * 60 * 60 * 1000,
+  },
+}));
 
 app.use(passport.initialize());
 app.use(passport.session());
@@ -93,9 +84,7 @@ const pool = new Pool(
   process.env.DATABASE_URL
     ? {
         connectionString: process.env.DATABASE_URL,
-        ssl: {
-          rejectUnauthorized: false,
-        },
+        ssl: { rejectUnauthorized: false },
       }
     : {
         user: process.env.DB_USER,
@@ -114,8 +103,18 @@ pool.on('error', (err) => {
   console.error('Unexpected database error:', err);
 });
 
-const USER_FIELDS =
-  'user_id, full_name, email, role, headline, location, target_role, work_setup, skills, bio';
+const USER_FIELDS = `
+  user_id,
+  full_name,
+  email,
+  role,
+  headline,
+  location,
+  target_role,
+  work_setup,
+  skills,
+  bio
+`;
 
 function formatUser(row) {
   if (!row) return null;
@@ -137,6 +136,32 @@ function formatUser(row) {
 }
 
 // ==========================================
+// AUTHENTICATION HELPERS
+// ==========================================
+
+function requireAuth(req, res, next) {
+  if (
+    req.isAuthenticated &&
+    req.isAuthenticated() &&
+    req.user &&
+    req.user.user_id
+  ) {
+    return next();
+  }
+
+  return res.status(401).json({
+    success: false,
+    message: 'Please log in to continue.',
+  });
+}
+
+function getValidUserId(value) {
+  const id = Number(value);
+
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+// ==========================================
 // DATABASE INITIALIZATION
 // ==========================================
 
@@ -144,24 +169,17 @@ async function initDatabase() {
   const client = await pool.connect();
 
   try {
-    console.log('Connected to PostgreSQL database');
+    console.log('Initializing database...');
 
-    try {
-      await client.query(`
-        ALTER TABLE users
-        ADD COLUMN IF NOT EXISTS headline VARCHAR(150),
-        ADD COLUMN IF NOT EXISTS location VARCHAR(150),
-        ADD COLUMN IF NOT EXISTS target_role VARCHAR(150),
-        ADD COLUMN IF NOT EXISTS work_setup VARCHAR(50),
-        ADD COLUMN IF NOT EXISTS skills TEXT,
-        ADD COLUMN IF NOT EXISTS bio TEXT
-      `);
-    } catch (alterErr) {
-      console.warn(
-        'Could not alter users table (skipping):',
-        alterErr.message
-      );
-    }
+    await client.query(`
+      ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS headline VARCHAR(150),
+      ADD COLUMN IF NOT EXISTS location VARCHAR(150),
+      ADD COLUMN IF NOT EXISTS target_role VARCHAR(150),
+      ADD COLUMN IF NOT EXISTS work_setup VARCHAR(50),
+      ADD COLUMN IF NOT EXISTS skills TEXT,
+      ADD COLUMN IF NOT EXISTS bio TEXT
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS profile_options (
@@ -175,23 +193,67 @@ async function initDatabase() {
       )
     `);
 
-    try {
-      await client.query(`
-        ALTER TABLE profile_options
-        DROP CONSTRAINT IF EXISTS profile_options_category_check
-      `);
+    await client.query(`
+      ALTER TABLE profile_options
+      DROP CONSTRAINT IF EXISTS profile_options_category_check
+    `);
 
-      await client.query(`
-        ALTER TABLE profile_options
-        ADD CONSTRAINT profile_options_category_check
-        CHECK (category IN ('degree', 'location', 'role', 'work_setup'))
-      `);
-    } catch (constraintErr) {
-      console.warn(
-        'Constraint check update skipped:',
-        constraintErr.message
-      );
-    }
+    await client.query(`
+      ALTER TABLE profile_options
+      ADD CONSTRAINT profile_options_category_check
+      CHECK (
+        category IN ('degree', 'location', 'role', 'work_setup')
+      )
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS connections (
+        connection_id SERIAL PRIMARY KEY,
+        user_a_id INTEGER NOT NULL
+          REFERENCES users(user_id) ON DELETE CASCADE,
+        user_b_id INTEGER NOT NULL
+          REFERENCES users(user_id) ON DELETE CASCADE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        CHECK (user_a_id < user_b_id),
+        UNIQUE (user_a_id, user_b_id)
+      )
+    `);
+
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_connections_user_a
+      ON connections(user_a_id)
+    `);
+
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_connections_user_b
+      ON connections(user_b_id)
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS messages (
+        message_id SERIAL PRIMARY KEY,
+        sender_id INTEGER NOT NULL
+          REFERENCES users(user_id) ON DELETE CASCADE,
+        recipient_id INTEGER NOT NULL
+          REFERENCES users(user_id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        is_read BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        CHECK (sender_id <> recipient_id)
+      )
+    `);
+
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_messages_sender_recipient
+      ON messages(sender_id, recipient_id, created_at)
+    `);
+
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_messages_recipient_sender
+      ON messages(recipient_id, sender_id, created_at)
+    `);
+
+    console.log('Database tables initialized successfully.');
   } finally {
     client.release();
   }
@@ -222,108 +284,103 @@ passport.deserializeUser(async (id, done) => {
 // GOOGLE OAUTH
 // ==========================================
 
-if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
-  passport.use(
-    new GoogleStrategy(
-      {
-        clientID: process.env.GOOGLE_CLIENT_ID,
-        clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-        callbackURL: `${BACKEND_URL}/api/auth/google/callback`,
-      },
-      async (accessToken, refreshToken, profile, done) => {
-        try {
-          const rawEmail =
-            profile.emails && profile.emails[0] && profile.emails[0].value;
+if (
+  process.env.GOOGLE_CLIENT_ID &&
+  process.env.GOOGLE_CLIENT_SECRET
+) {
+  passport.use(new GoogleStrategy({
+    clientID: process.env.GOOGLE_CLIENT_ID,
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    callbackURL: `${BACKEND_URL}/api/auth/google/callback`,
+  }, async (accessToken, refreshToken, profile, done) => {
+    try {
+      const rawEmail = profile.emails?.[0]?.value;
+      const email = rawEmail
+        ? rawEmail.trim().toLowerCase()
+        : null;
 
-          const email = rawEmail
-            ? rawEmail.trim().toLowerCase()
-            : null;
+      const fullName = profile.displayName || 'Google User';
 
-          const full_name = profile.displayName || 'Google User';
-
-          if (!email) {
-            return done(
-              new Error('No email found from Google profile'),
-              null
-            );
-          }
-
-          const userCheck = await pool.query(
-            `SELECT ${USER_FIELDS}
-             FROM users
-             WHERE LOWER(email) = $1`,
-            [email]
-          );
-
-          if (userCheck.rows.length > 0) {
-            return done(null, userCheck.rows[0]);
-          }
-
-          const newUser = await pool.query(
-            `INSERT INTO users (full_name, email, password_hash, role)
-             VALUES ($1, $2, $3, $4)
-             RETURNING ${USER_FIELDS}`,
-            [full_name, email, '', 'applicant']
-          );
-
-          return done(null, newUser.rows[0]);
-        } catch (err) {
-          return done(err, null);
-        }
+      if (!email) {
+        return done(
+          new Error('No email found from Google profile'),
+          null
+        );
       }
-    )
-  );
+
+      const existing = await pool.query(
+        `SELECT ${USER_FIELDS}
+         FROM users
+         WHERE LOWER(email) = $1`,
+        [email]
+      );
+
+      if (existing.rows.length) {
+        return done(null, existing.rows[0]);
+      }
+
+      const created = await pool.query(
+        `INSERT INTO users
+         (full_name, email, password_hash, role)
+         VALUES ($1, $2, $3, $4)
+         RETURNING ${USER_FIELDS}`,
+        [fullName, email, '', 'applicant']
+      );
+
+      return done(null, created.rows[0]);
+    } catch (err) {
+      return done(err, null);
+    }
+  }));
 }
 
 // ==========================================
 // FACEBOOK OAUTH
 // ==========================================
 
-if (process.env.FACEBOOK_APP_ID && process.env.FACEBOOK_APP_SECRET) {
-  passport.use(
-    new FacebookStrategy(
-      {
-        clientID: process.env.FACEBOOK_APP_ID,
-        clientSecret: process.env.FACEBOOK_APP_SECRET,
-        callbackURL: `${BACKEND_URL}/api/auth/facebook/callback`,
-        profileFields: ['id', 'displayName', 'emails'],
-      },
-      async (accessToken, refreshToken, profile, done) => {
-        try {
-          const rawEmail =
-            profile.emails && profile.emails[0] && profile.emails[0].value;
+if (
+  process.env.FACEBOOK_APP_ID &&
+  process.env.FACEBOOK_APP_SECRET
+) {
+  passport.use(new FacebookStrategy({
+    clientID: process.env.FACEBOOK_APP_ID,
+    clientSecret: process.env.FACEBOOK_APP_SECRET,
+    callbackURL: `${BACKEND_URL}/api/auth/facebook/callback`,
+    profileFields: ['id', 'displayName', 'emails'],
+  }, async (accessToken, refreshToken, profile, done) => {
+    try {
+      const rawEmail = profile.emails?.[0]?.value;
 
-          const email = rawEmail
-            ? rawEmail.trim().toLowerCase()
-            : `${profile.id}@facebook.com`;
+      const email = rawEmail
+        ? rawEmail.trim().toLowerCase()
+        : `${profile.id}@facebook.com`;
 
-          const full_name = profile.displayName || 'Facebook User';
+      const fullName = profile.displayName || 'Facebook User';
 
-          const userCheck = await pool.query(
-            `SELECT ${USER_FIELDS}
-             FROM users
-             WHERE LOWER(email) = $1`,
-            [email]
-          );
+      const existing = await pool.query(
+        `SELECT ${USER_FIELDS}
+         FROM users
+         WHERE LOWER(email) = $1`,
+        [email]
+      );
 
-          if (userCheck.rows.length > 0) {
-            return done(null, userCheck.rows[0]);
-          }
-
-          const newUser = await pool.query(
-            `INSERT INTO users (full_name, email, password_hash, role)
-             VALUES ($1, $2, $3, $4)
-             RETURNING ${USER_FIELDS}`,
-            [full_name, email, '', 'applicant']
-          );
-
-          return done(null, newUser.rows[0]);
-        } catch (err) {
-          return done(err, null);
-        }
+      if (existing.rows.length) {
+        return done(null, existing.rows[0]);
       }
-    )
-  );
+
+      const created = await pool.query(
+        `INSERT INTO users
+         (full_name, email, password_hash, role)
+         VALUES ($1, $2, $3, $4)
+         RETURNING ${USER_FIELDS}`,
+        [fullName, email, '', 'applicant']
+      );
+
+      return done(null, created.rows[0]);
+    } catch (err) {
+      return done(err, null);
+    }
+  }));
 }
 
 // ==========================================
@@ -332,16 +389,10 @@ if (process.env.FACEBOOK_APP_ID && process.env.FACEBOOK_APP_SECRET) {
 
 function redirectWithUser(res, req) {
   if (req.user) {
-    const payload = encodeURIComponent(
-      JSON.stringify(formatUser(req.user))
-    );
-
-    return res.redirect(
-      `${FRONTEND_URL}?auth=success&user=${payload}`
-    );
+    return res.redirect(`${FRONTEND_URL}?auth=success`);
   }
 
-  return res.redirect(FRONTEND_URL);
+  return res.redirect(`${FRONTEND_URL}?auth=failed`);
 }
 
 // ==========================================
@@ -349,7 +400,7 @@ function redirectWithUser(res, req) {
 // ==========================================
 
 app.get('/api/auth/me', (req, res) => {
-  if (req.isAuthenticated && req.isAuthenticated() && req.user) {
+  if (req.isAuthenticated?.() && req.user) {
     return res.status(200).json({
       user: req.user,
     });
@@ -360,10 +411,15 @@ app.get('/api/auth/me', (req, res) => {
   });
 });
 
+// GOOGLE LOGIN
+
 app.get('/api/auth/google', (req, res, next) => {
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+  if (
+    !process.env.GOOGLE_CLIENT_ID ||
+    !process.env.GOOGLE_CLIENT_SECRET
+  ) {
     return res.status(500).json({
-      message: 'Google OAuth is not configured in environment variables.',
+      message: 'Google OAuth is not configured.',
     });
   }
 
@@ -380,10 +436,15 @@ app.get(
   (req, res) => redirectWithUser(res, req)
 );
 
+// FACEBOOK LOGIN
+
 app.get('/api/auth/facebook', (req, res, next) => {
-  if (!process.env.FACEBOOK_APP_ID || !process.env.FACEBOOK_APP_SECRET) {
+  if (
+    !process.env.FACEBOOK_APP_ID ||
+    !process.env.FACEBOOK_APP_SECRET
+  ) {
     return res.status(500).json({
-      message: 'Facebook OAuth is not configured in environment variables.',
+      message: 'Facebook OAuth is not configured.',
     });
   }
 
@@ -406,14 +467,13 @@ app.get(
 
 app.post('/api/register', async (req, res) => {
   const nameInput =
-    req.body.full_name || req.body.fullName || req.body.name;
+    req.body.full_name ||
+    req.body.fullName ||
+    req.body.name;
 
   const { email, role } = req.body;
 
-  const password =
-    typeof req.body.password === 'string'
-      ? req.body.password.trim()
-      : req.body.password;
+  const password = req.body.password;
 
   if (!nameInput || !email || !password) {
     return res.status(400).json({
@@ -421,43 +481,67 @@ app.post('/api/register', async (req, res) => {
     });
   }
 
+  if (
+    typeof email !== 'string' ||
+    typeof nameInput !== 'string' ||
+    typeof password !== 'string'
+  ) {
+    return res.status(400).json({
+      message: 'Invalid registration details.',
+    });
+  }
+
   const normalizedEmail = email.trim().toLowerCase();
 
+  if (password.length < 6) {
+    return res.status(400).json({
+      message: 'Password must be at least 6 characters.',
+    });
+  }
+
   try {
-    const userCheck = await pool.query(
-      'SELECT user_id FROM users WHERE LOWER(email) = $1',
+    const existing = await pool.query(
+      `SELECT user_id
+       FROM users
+       WHERE LOWER(email) = $1`,
       [normalizedEmail]
     );
 
-    if (userCheck.rows.length > 0) {
+    if (existing.rows.length) {
       return res.status(400).json({
         message: 'An account with this email already exists.',
       });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const userRole = role || 'applicant';
 
-    const newUser = await pool.query(
-      `INSERT INTO users (full_name, email, password_hash, role)
+    const created = await pool.query(
+      `INSERT INTO users
+       (full_name, email, password_hash, role)
        VALUES ($1, $2, $3, $4)
        RETURNING ${USER_FIELDS}`,
       [
-        String(nameInput).trim(),
+        nameInput.trim(),
         normalizedEmail,
         hashedPassword,
-        userRole,
+        role || 'applicant',
       ]
     );
 
-    res.status(201).json({
+    return res.status(201).json({
       message: 'Registration successful!',
-      user: formatUser(newUser.rows[0]),
+      user: formatUser(created.rows[0]),
     });
   } catch (err) {
     console.error('Registration error:', err);
 
-    res.status(500).json({
+    if (err.code === '23505') {
+      return res.status(400).json({
+        message: 'An account with this email already exists.',
+      });
+    }
+
+    return res.status(500).json({
       message: 'Server error during registration.',
     });
   }
@@ -468,30 +552,28 @@ app.post('/api/register', async (req, res) => {
 // ==========================================
 
 app.post('/api/login', async (req, res) => {
-  const { email } = req.body;
+  const { email, password } = req.body;
 
-  const password =
-    typeof req.body.password === 'string'
-      ? req.body.password.trim()
-      : req.body.password;
-
-  if (!email || !password) {
+  if (
+    typeof email !== 'string' ||
+    typeof password !== 'string' ||
+    !email.trim() ||
+    !password
+  ) {
     return res.status(400).json({
       message: 'Email and password are required.',
     });
   }
-
-  const normalizedEmail = email.trim().toLowerCase();
 
   try {
     const result = await pool.query(
       `SELECT ${USER_FIELDS}, password_hash
        FROM users
        WHERE LOWER(email) = $1`,
-      [normalizedEmail]
+      [email.trim().toLowerCase()]
     );
 
-    if (result.rows.length === 0) {
+    if (!result.rows.length) {
       return res.status(401).json({
         message: 'Invalid email or password.',
       });
@@ -501,17 +583,16 @@ app.post('/api/login', async (req, res) => {
 
     if (!user.password_hash) {
       return res.status(401).json({
-        message:
-          'This account uses social login. Please sign in with Google or Facebook.',
+        message: 'This account uses social login. Please sign in with Google or Facebook.',
       });
     }
 
-    const isPasswordMatch = await bcrypt.compare(
+    const matches = await bcrypt.compare(
       password,
       user.password_hash
     );
 
-    if (!isPasswordMatch) {
+    if (!matches) {
       return res.status(401).json({
         message: 'Invalid email or password.',
       });
@@ -534,7 +615,7 @@ app.post('/api/login', async (req, res) => {
   } catch (err) {
     console.error('Login error:', err);
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Server error during login.',
     });
   }
@@ -553,17 +634,25 @@ app.post('/api/logout', (req, res) => {
     }
 
     if (req.session) {
-      req.session.destroy(() => {
-        res.clearCookie('connect.sid');
+      req.session.destroy((sessionErr) => {
+        if (sessionErr) {
+          console.error('Session destruction error:', sessionErr);
+        }
 
-        res.status(200).json({
+        res.clearCookie('connect.sid', {
+          httpOnly: true,
+          sameSite: isProduction ? 'none' : 'lax',
+          secure: isProduction,
+        });
+
+        return res.status(200).json({
           message: 'Logged out successfully',
         });
       });
     } else {
       res.clearCookie('connect.sid');
 
-      res.status(200).json({
+      return res.status(200).json({
         message: 'Logged out successfully',
       });
     }
@@ -578,19 +667,19 @@ app.get('/api/profile-options', async (req, res) => {
   try {
     const includeInactive = req.query.all === 'true';
 
-    const { rows } = await pool.query(
-      `SELECT id, category, group_label, label, sort_order, is_active
-       FROM profile_options
-       ${includeInactive ? '' : 'WHERE is_active = TRUE'}
-       ORDER BY sort_order ASC, label ASC`
-    );
+    const result = await pool.query(`
+      SELECT id, category, group_label, label, sort_order, is_active
+      FROM profile_options
+      ${includeInactive ? '' : 'WHERE is_active = TRUE'}
+      ORDER BY sort_order ASC, label ASC
+    `);
 
     const degrees = [];
     const locations = [];
     const workSetups = [];
     const roleMap = new Map();
 
-    for (const row of rows) {
+    for (const row of result.rows) {
       if (row.category === 'degree') {
         degrees.push(row.label);
       } else if (row.category === 'location') {
@@ -608,24 +697,24 @@ app.get('/api/profile-options', async (req, res) => {
       }
     }
 
-    const roleGroups = Array.from(
-      roleMap.entries()
-    ).map(([label, options]) => ({
-      label,
-      options,
-    }));
+    const roleGroups = Array.from(roleMap.entries()).map(
+      ([label, options]) => ({
+        label,
+        options,
+      })
+    );
 
-    res.status(200).json({
+    return res.status(200).json({
       degrees,
       locations,
       roleGroups,
       workSetups,
-      items: rows,
+      items: result.rows,
     });
   } catch (err) {
     console.error('Error fetching profile options:', err);
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Failed to load profile options',
     });
   }
@@ -640,12 +729,20 @@ app.post('/api/profile-options', async (req, res) => {
     is_active,
   } = req.body;
 
-  const allowed = ['degree', 'location', 'role', 'work_setup'];
+  const allowed = [
+    'degree',
+    'location',
+    'role',
+    'work_setup',
+  ];
 
-  if (!allowed.includes(category) || !label?.trim()) {
+  if (
+    !allowed.includes(category) ||
+    typeof label !== 'string' ||
+    !label.trim()
+  ) {
     return res.status(400).json({
-      message:
-        'Valid category (degree, location, role, work_setup) and label are required.',
+      message: 'A valid category and label are required.',
     });
   }
 
@@ -657,34 +754,34 @@ app.post('/api/profile-options', async (req, res) => {
        RETURNING *`,
       [
         category,
-        group_label?.trim() || null,
+        typeof group_label === 'string'
+          ? group_label.trim() || null
+          : null,
         label.trim(),
         Number(sort_order) || 0,
         is_active !== undefined ? Boolean(is_active) : true,
       ]
     );
 
-    res.status(201).json({
+    return res.status(201).json({
       option: result.rows[0],
     });
   } catch (err) {
+    console.error('Error creating profile option:', err);
+
     if (err.code === '23505') {
       return res.status(400).json({
         message: 'This option already exists in that category.',
       });
     }
 
-    console.error('Error creating profile option:', err);
-
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Failed to create option',
     });
   }
 });
 
 app.put('/api/profile-options/:id', async (req, res) => {
-  const { id } = req.params;
-
   const {
     category,
     group_label,
@@ -698,11 +795,27 @@ app.put('/api/profile-options/:id', async (req, res) => {
     'group_label'
   );
 
+  const allowed = [
+    'degree',
+    'location',
+    'role',
+    'work_setup',
+  ];
+
+  if (category && !allowed.includes(category)) {
+    return res.status(400).json({
+      message: 'Invalid category.',
+    });
+  }
+
   try {
     const result = await pool.query(
       `UPDATE profile_options
        SET category = COALESCE($1, category),
-           group_label = CASE WHEN $2::boolean THEN $3 ELSE group_label END,
+           group_label = CASE
+             WHEN $2::boolean THEN $3
+             ELSE group_label
+           END,
            label = COALESCE($4, label),
            sort_order = COALESCE($5, sort_order),
            is_active = COALESCE($6, is_active)
@@ -711,27 +824,29 @@ app.put('/api/profile-options/:id', async (req, res) => {
       [
         category || null,
         hasGroupLabel,
-        group_label?.trim() || null,
-        label?.trim() || null,
+        typeof group_label === 'string'
+          ? group_label.trim() || null
+          : null,
+        typeof label === 'string' ? label.trim() || null : null,
         sort_order !== undefined ? Number(sort_order) : null,
         is_active !== undefined ? Boolean(is_active) : null,
-        id,
+        req.params.id,
       ]
     );
 
-    if (result.rows.length === 0) {
+    if (!result.rows.length) {
       return res.status(404).json({
         message: 'Option not found',
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       option: result.rows[0],
     });
   } catch (err) {
     console.error('Error updating profile option:', err);
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Failed to update option',
     });
   }
@@ -744,35 +859,29 @@ app.delete('/api/profile-options/:id', async (req, res) => {
       [req.params.id]
     );
 
-    if (result.rows.length === 0) {
+    if (!result.rows.length) {
       return res.status(404).json({
         message: 'Option not found',
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       message: 'Option deleted',
     });
   } catch (err) {
     console.error('Error deleting profile option:', err);
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Failed to delete option',
     });
   }
 });
 
 // ==========================================
-// PROFILE
+// UPDATE PROFILE
 // ==========================================
 
-app.put('/api/profile', async (req, res) => {
-  if (!req.isAuthenticated || !req.isAuthenticated() || !req.user) {
-    return res.status(401).json({
-      message: 'Not authenticated',
-    });
-  }
-
+app.put('/api/profile', requireAuth, async (req, res) => {
   const {
     full_name,
     headline,
@@ -784,14 +893,17 @@ app.put('/api/profile', async (req, res) => {
   } = req.body;
 
   if (
-    !full_name?.trim() ||
-    !headline?.trim() ||
-    !location?.trim() ||
-    !skills?.trim()
+    typeof full_name !== 'string' ||
+    typeof headline !== 'string' ||
+    typeof location !== 'string' ||
+    typeof skills !== 'string' ||
+    !full_name.trim() ||
+    !headline.trim() ||
+    !location.trim() ||
+    !skills.trim()
   ) {
     return res.status(400).json({
-      message:
-        'Full name, degree/headline, location, and skills are required.',
+      message: 'Full name, degree/headline, location, and skills are required.',
     });
   }
 
@@ -811,29 +923,334 @@ app.put('/api/profile', async (req, res) => {
         full_name.trim(),
         headline.trim(),
         location.trim(),
-        (target_role || '').trim(),
-        (work_setup || '').trim(),
+        typeof target_role === 'string' ? target_role.trim() : '',
+        typeof work_setup === 'string' ? work_setup.trim() : '',
         skills.trim(),
-        (bio || '').trim(),
+        typeof bio === 'string' ? bio.trim() : '',
         req.user.user_id,
       ]
     );
 
-    if (result.rows.length === 0) {
+    if (!result.rows.length) {
       return res.status(404).json({
         message: 'User not found',
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       message: 'Profile updated successfully',
       user: formatUser(result.rows[0]),
     });
   } catch (err) {
-    console.error('Error updating profile:', err);
+    console.error('Profile update error:', err);
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Failed to update profile',
+    });
+  }
+});
+
+// ==========================================
+// PEOPLE DIRECTORY
+// ==========================================
+
+app.get('/api/users/directory', requireAuth, async (req, res) => {
+  try {
+    const currentUserId = req.user.user_id;
+
+    const result = await pool.query(
+      `SELECT
+         user_id,
+         full_name,
+         email,
+         role,
+         headline,
+         location,
+         target_role,
+         work_setup,
+         skills,
+         bio
+       FROM users
+       WHERE user_id <> $1
+       ORDER BY full_name ASC`,
+      [currentUserId]
+    );
+
+    const users = result.rows.map(formatUser);
+
+    return res.status(200).json({
+      success: true,
+      users,
+      total: users.length,
+    });
+  } catch (err) {
+    console.error('Error fetching people directory:', err);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load people directory.',
+    });
+  }
+});
+
+// ==========================================
+// CONNECTIONS
+// ==========================================
+
+app.get('/api/connections', requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT
+         CASE
+           WHEN user_a_id = $1 THEN user_b_id
+           ELSE user_a_id
+         END AS connected_user_id
+       FROM connections
+       WHERE user_a_id = $1 OR user_b_id = $1`,
+      [req.user.user_id]
+    );
+
+    return res.status(200).json({
+      connectedIds: result.rows.map(
+        (row) => row.connected_user_id
+      ),
+    });
+  } catch (err) {
+    console.error('Error fetching connections:', err);
+
+    return res.status(500).json({
+      message: 'Failed to fetch connections.',
+    });
+  }
+});
+
+app.post('/api/connections', requireAuth, async (req, res) => {
+  const targetUserId = getValidUserId(
+    req.body.target_user_id || req.body.targetUserId
+  );
+
+  const currentUserId = req.user.user_id;
+
+  if (!targetUserId) {
+    return res.status(400).json({
+      message: 'A valid target_user_id is required.',
+    });
+  }
+
+  if (targetUserId === currentUserId) {
+    return res.status(400).json({
+      message: 'You cannot connect with yourself.',
+    });
+  }
+
+  try {
+    const target = await pool.query(
+      'SELECT user_id FROM users WHERE user_id = $1',
+      [targetUserId]
+    );
+
+    if (!target.rows.length) {
+      return res.status(404).json({
+        message: 'User not found.',
+      });
+    }
+
+    const userA = Math.min(currentUserId, targetUserId);
+    const userB = Math.max(currentUserId, targetUserId);
+
+    await pool.query(
+      `INSERT INTO connections (user_a_id, user_b_id)
+       VALUES ($1, $2)
+       ON CONFLICT (user_a_id, user_b_id) DO NOTHING`,
+      [userA, userB]
+    );
+
+    return res.status(200).json({
+      message: 'Connection saved successfully.',
+      connected: true,
+      target_user_id: targetUserId,
+    });
+  } catch (err) {
+    console.error('Error creating connection:', err);
+
+    return res.status(500).json({
+      message: 'Failed to create connection.',
+    });
+  }
+});
+
+app.delete('/api/connections', requireAuth, async (req, res) => {
+  const targetUserId = getValidUserId(
+    req.body.target_user_id || req.body.targetUserId
+  );
+
+  const currentUserId = req.user.user_id;
+
+  if (!targetUserId) {
+    return res.status(400).json({
+      message: 'A valid target_user_id is required.',
+    });
+  }
+
+  if (targetUserId === currentUserId) {
+    return res.status(400).json({
+      message: 'Invalid connection.',
+    });
+  }
+
+  try {
+    const userA = Math.min(currentUserId, targetUserId);
+    const userB = Math.max(currentUserId, targetUserId);
+
+    await pool.query(
+      `DELETE FROM connections
+       WHERE user_a_id = $1 AND user_b_id = $2`,
+      [userA, userB]
+    );
+
+    return res.status(200).json({
+      message: 'Connection removed successfully.',
+      connected: false,
+      target_user_id: targetUserId,
+    });
+  } catch (err) {
+    console.error('Error removing connection:', err);
+
+    return res.status(500).json({
+      message: 'Failed to remove connection.',
+    });
+  }
+});
+
+// ==========================================
+// DIRECT MESSAGES
+// ==========================================
+
+app.get('/api/messages', requireAuth, async (req, res) => {
+  const otherUserId = getValidUserId(req.query.withUserId);
+  const currentUserId = req.user.user_id;
+
+  if (!otherUserId) {
+    return res.status(400).json({
+      message: 'A valid withUserId query parameter is required.',
+    });
+  }
+
+  if (otherUserId === currentUserId) {
+    return res.status(400).json({
+      message: 'Invalid conversation.',
+    });
+  }
+
+  try {
+    const otherUser = await pool.query(
+      'SELECT user_id FROM users WHERE user_id = $1',
+      [otherUserId]
+    );
+
+    if (!otherUser.rows.length) {
+      return res.status(404).json({
+        message: 'User not found.',
+      });
+    }
+
+    const result = await pool.query(
+      `SELECT
+         message_id,
+         sender_id,
+         recipient_id,
+         text,
+         is_read,
+         created_at
+       FROM messages
+       WHERE (sender_id = $1 AND recipient_id = $2)
+          OR (sender_id = $2 AND recipient_id = $1)
+       ORDER BY created_at ASC, message_id ASC`,
+      [currentUserId, otherUserId]
+    );
+
+    await pool.query(
+      `UPDATE messages
+       SET is_read = TRUE
+       WHERE sender_id = $1
+         AND recipient_id = $2
+         AND is_read = FALSE`,
+      [otherUserId, currentUserId]
+    );
+
+    return res.status(200).json({
+      messages: result.rows,
+    });
+  } catch (err) {
+    console.error('Error fetching messages:', err);
+
+    return res.status(500).json({
+      message: 'Failed to fetch messages.',
+    });
+  }
+});
+
+app.post('/api/messages', requireAuth, async (req, res) => {
+  const recipientId = getValidUserId(req.body.recipient_id);
+
+  const messageText = typeof req.body.text === 'string'
+    ? req.body.text.trim()
+    : '';
+
+  const senderId = req.user.user_id;
+
+  if (!recipientId || !messageText) {
+    return res.status(400).json({
+      message: 'A valid recipient_id and message text are required.',
+    });
+  }
+
+  if (recipientId === senderId) {
+    return res.status(400).json({
+      message: 'You cannot send a message to yourself.',
+    });
+  }
+
+  if (messageText.length > 5000) {
+    return res.status(400).json({
+      message: 'Message must not exceed 5000 characters.',
+    });
+  }
+
+  try {
+    const recipient = await pool.query(
+      'SELECT user_id FROM users WHERE user_id = $1',
+      [recipientId]
+    );
+
+    if (!recipient.rows.length) {
+      return res.status(404).json({
+        message: 'Recipient not found.',
+      });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO messages (sender_id, recipient_id, text)
+       VALUES ($1, $2, $3)
+       RETURNING
+         message_id,
+         sender_id,
+         recipient_id,
+         text,
+         is_read,
+         created_at`,
+      [senderId, recipientId, messageText]
+    );
+
+    return res.status(201).json({
+      message: 'Message sent successfully.',
+      sentMessage: result.rows[0],
+    });
+  } catch (err) {
+    console.error('Error sending message:', err);
+
+    return res.status(500).json({
+      message: 'Failed to send message.',
     });
   }
 });
@@ -848,11 +1265,11 @@ app.get('/api/jobs', async (req, res) => {
       'SELECT * FROM jobs ORDER BY created_at DESC'
     );
 
-    res.status(200).json(result.rows);
+    return res.status(200).json(result.rows);
   } catch (err) {
     console.error('Error fetching jobs:', err);
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Error fetching jobs',
     });
   }
@@ -869,7 +1286,12 @@ app.post('/api/jobs', async (req, res) => {
     description,
   } = req.body;
 
-  if (!title?.trim() || !company_name?.trim()) {
+  if (
+    typeof title !== 'string' ||
+    typeof company_name !== 'string' ||
+    !title.trim() ||
+    !company_name.trim()
+  ) {
     return res.status(400).json({
       message: 'Job title and company name are required.',
     });
@@ -878,7 +1300,15 @@ app.post('/api/jobs', async (req, res) => {
   try {
     const result = await pool.query(
       `INSERT INTO jobs
-       (employer_id, title, company_name, location, job_type, salary_range, description)
+       (
+         employer_id,
+         title,
+         company_name,
+         location,
+         job_type,
+         salary_range,
+         description
+       )
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *`,
       [
@@ -892,14 +1322,14 @@ app.post('/api/jobs', async (req, res) => {
       ]
     );
 
-    res.status(201).json({
+    return res.status(201).json({
       message: 'Job posted successfully!',
       job: result.rows[0],
     });
   } catch (err) {
     console.error('Error posting job:', err);
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Error posting job',
     });
   }
@@ -910,9 +1340,14 @@ app.post('/api/jobs', async (req, res) => {
 // ==========================================
 
 app.post('/api/applications', async (req, res) => {
-  const { job_id, applicant_id, resume_url } = req.body;
+  const {
+    job_id,
+    applicant_id,
+    resume_url,
+  } = req.body;
 
-  const resolvedApplicantId = req.user?.user_id || applicant_id;
+  const resolvedApplicantId =
+    req.user?.user_id || applicant_id;
 
   if (!job_id || !resolvedApplicantId) {
     return res.status(400).json({
@@ -926,10 +1361,14 @@ app.post('/api/applications', async (req, res) => {
        (job_id, applicant_id, resume_url)
        VALUES ($1, $2, $3)
        RETURNING *`,
-      [job_id, resolvedApplicantId, resume_url || '']
+      [
+        job_id,
+        resolvedApplicantId,
+        resume_url || '',
+      ]
     );
 
-    res.status(201).json({
+    return res.status(201).json({
       message: 'Application submitted successfully!',
       application: result.rows[0],
     });
@@ -942,14 +1381,20 @@ app.post('/api/applications', async (req, res) => {
       });
     }
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Error submitting application',
     });
   }
 });
 
 app.get('/api/applications/user/:userId', async (req, res) => {
-  const { userId } = req.params;
+  const userId = getValidUserId(req.params.userId);
+
+  if (!userId) {
+    return res.status(400).json({
+      message: 'Invalid user ID.',
+    });
+  }
 
   try {
     const result = await pool.query(
@@ -967,11 +1412,11 @@ app.get('/api/applications/user/:userId', async (req, res) => {
       [userId]
     );
 
-    res.status(200).json(result.rows);
+    return res.status(200).json(result.rows);
   } catch (err) {
     console.error('Error fetching applications:', err);
 
-    res.status(500).json({
+    return res.status(500).json({
       message: 'Error fetching applications',
     });
   }
@@ -982,7 +1427,7 @@ app.get('/api/applications/user/:userId', async (req, res) => {
 // ==========================================
 
 app.get('/', (req, res) => {
-  res.status(200).json({
+  return res.status(200).json({
     message: 'HeyJob API is running!',
     status: 'online',
   });
