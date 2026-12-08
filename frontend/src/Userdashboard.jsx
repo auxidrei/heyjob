@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Home,
@@ -37,6 +36,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import './dashboard.css';
+import PostActions from './PostActions';
 
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -1667,6 +1667,15 @@ export default function UserDashboard({ currentUser, onLogout }) {
                                   className="jl-post-media"
                                 />
                               )}
+
+                            {/* REACTIONS / COMMENTS / SHARE */}
+                            <PostActions
+                              post={post}
+                              currentUserId={currentUserId}
+                              currentUserName={fullName}
+                              currentInitial={initial}
+                              onToast={showToast}
+                            />
                           </article>
                         );
                       })}
